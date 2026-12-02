@@ -88,3 +88,45 @@ WorkFlowAgent/
 
 └── README.md
 
+```
+
+
+
+\## 5. 설치 및 실행 방법
+
+
+
+\### 1) 필요한 라이브러리 설치
+
+
+
+```bash
+
+pip install -r requirements.txt
+
+```
+
+
+
+\### 2) Python 프로그램 실행
+
+
+
+```bash
+
+python main.py
+
+```
+
+
+
+\### 3) 웹 대시보드 실행
+
+
+
+```bash
+
+python -m streamlit run app.py
+
+```
+
