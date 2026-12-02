@@ -180,3 +180,37 @@
 
 
 
+
+
+\## 9. Windows 바탕화면 마감 알림 기능 테스트
+
+
+
+\- 개발 파일: app.py, modules/deadline\_alert.py, modules/desktop\_notifier.py
+
+\- 테스트 파일: tests/test\_deadline\_alert.py, tests/test\_desktop\_notifier.py
+
+\- 마감일에 따른 알림 수준 자동 판별
+
+\- Windows 바탕화면 알림 연동
+
+\- SQLite를 활용한 알림 발송 이력 저장
+
+\- 동일 업무 및 동일 알림 단계의 중복 발송 방지
+
+\- 알림 단계 변경 시 새로운 알림 발송
+
+\- 알림 발송 실패 시 재시도
+
+\- 자동 테스트: 총 20개 통과
+
+\- Python 문법 검사: 통과
+
+\- Windows 알림 발송 수동 테스트: 통과
+
+\- 새로고침 후 중복 발송 방지 수동 테스트: 통과
+
+\- 테스트 결과: 통과
+
+
+

@@ -7,6 +7,11 @@ import pandas as pd
 import streamlit as st
 
 from modules.task_parser import parse_task_text
+from modules.deadline_alert import get_deadline_alert
+from modules.desktop_notifier import (
+    ensure_notification_table,
+    send_desktop_notification_once
+)
 
 
 # ==================================================
@@ -107,6 +112,7 @@ if not DB_PATH.exists():
 
 try:
     ensure_importance_column()
+    ensure_notification_table(DB_PATH)
     df = load_tasks()
 
 except sqlite3.Error as error:
@@ -295,6 +301,104 @@ if not df.empty:
     )
 
 today = date.today()
+
+
+# ==================================================
+# 마감 알림
+# ==================================================
+
+st.divider()
+st.subheader("🔔 마감 알림")
+
+deadline_alerts = []
+
+if not df.empty:
+    for _, row in df.iterrows():
+
+        # pandas 날짜를 문자열로 변환
+        if pd.isna(row["due_date"]):
+            due_value = None
+        else:
+            due_value = row["due_date"].date().isoformat()
+
+        # 마감 알림 분석
+        alert = get_deadline_alert(
+            due_value,
+            row["status"],
+            today
+        )
+
+        if alert:
+            deadline_alerts.append({
+                "id": int(row["id"]),
+                "title": row["title"],
+                "category": row["category"],
+                "importance": row["importance"],
+                "due_date": due_value,
+                "level": alert["level"],
+                "label": alert["label"],
+                "message": alert["message"],
+                "days_left": alert["days_left"]
+            })
+
+            # Windows 바탕화면 알림 발송
+            try:
+                send_desktop_notification_once(
+                    db_path=DB_PATH,
+                    task_id=int(row["id"]),
+                    due_date=due_value,
+                    alert_label=alert["label"],
+                    message=(
+                        f"{row['title']}: {alert['message']}"
+                    )
+                )
+
+            except Exception as error:
+                st.warning(
+                    f"Windows 알림 발송 실패: {error}"
+                )
+
+# 마감일이 빠른 순서로 정렬
+deadline_alerts.sort(
+    key=lambda item: item["days_left"]
+)
+
+
+# 알림 표시
+if not deadline_alerts:
+    st.success("현재 표시할 마감 알림이 없습니다.")
+
+else:
+    st.caption(
+        f"현재 알림 대상: {len(deadline_alerts)}건"
+    )
+
+    for item in deadline_alerts:
+
+        # 긴급 알림
+        if item["level"] == "긴급":
+            st.error(
+                f"🚨 {item['label']} | {item['title']}"
+            )
+
+        # 높은 수준의 알림
+        elif item["level"] == "높음":
+            st.warning(
+                f"⚠️ {item['label']} | {item['title']}"
+            )
+
+        # 일반 마감 예정 알림
+        else:
+            st.info(
+                f"📅 {item['label']} | {item['title']}"
+            )
+
+        st.caption(
+            f"{item['message']} "
+            f"마감일: {item['due_date']} | "
+            f"분류: {item['category']} | "
+            f"중요도: {item['importance']}"
+        )
 
 
 # ==================================================
