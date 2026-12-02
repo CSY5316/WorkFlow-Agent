@@ -9,7 +9,10 @@ import streamlit as st
 from modules.task_parser import parse_task_text
 
 
+# ==================================================
 # 화면 기본 설정
+# ==================================================
+
 st.set_page_config(
     page_title="WorkFlow Agent",
     page_icon="📋",
@@ -17,12 +20,18 @@ st.set_page_config(
 )
 
 
+# ==================================================
 # 프로젝트 경로
+# ==================================================
+
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = BASE_DIR / "data" / "workflow.db"
 
 
+# ==================================================
 # 데이터베이스 연결
+# ==================================================
+
 def get_connection():
     return sqlite3.connect(DB_PATH, timeout=10)
 
@@ -85,12 +94,13 @@ def load_tasks():
         )
 
 
-# 화면 제목
+# ==================================================
+# 화면 제목 및 데이터베이스 확인
+# ==================================================
+
 st.title("📋 WorkFlow Agent")
 st.caption("취업 · 학습 · 개인 업무 통합 관리")
 
-
-# 데이터베이스 확인
 if not DB_PATH.exists():
     st.error(f"업무 데이터베이스를 찾을 수 없습니다: {DB_PATH}")
     st.stop()
@@ -156,7 +166,6 @@ if parse_submitted:
                 )
 
             else:
-                # 분석 결과를 입력란에 반영
                 st.session_state["new_title"] = parsed["title"]
                 st.session_state["new_category"] = parsed["category"]
                 st.session_state["new_importance"] = parsed["importance"]
@@ -359,6 +368,125 @@ col6.metric("기한 초과", f"{overdue_count}건")
 
 
 # ==================================================
+# 별도 마감 목록
+# ==================================================
+
+st.divider()
+st.subheader("📅 마감 목록")
+
+if df.empty:
+    st.info("등록된 업무가 없습니다.")
+
+else:
+    # 미완료 업무 중 마감일이 있는 업무만 추출
+    deadline_df = df[
+        (df["status"] == "미완료")
+        & (df["due_date"].notna())
+    ].copy()
+
+    # 마감일이 없는 미완료 업무 개수
+    no_deadline_count = int(
+        (
+            (df["status"] == "미완료")
+            & (df["due_date"].isna())
+        ).sum()
+    )
+
+    if deadline_df.empty:
+        st.info("현재 마감일이 등록된 미완료 업무가 없습니다.")
+
+    else:
+        # 오늘 기준 남은 일수 계산
+        deadline_df["남은 일수"] = (
+            deadline_df["due_date"]
+            .dt.date
+            .apply(lambda due: (due - today).days)
+        )
+
+        # 남은 일수에 따른 상태 구분
+        def get_deadline_label(days_left):
+            if days_left < 0:
+                return f"기한 초과 {abs(days_left)}일"
+
+            elif days_left == 0:
+                return "오늘 마감"
+
+            elif days_left == 1:
+                return "내일 마감"
+
+            elif days_left <= 3:
+                return f"마감 임박 (D-{days_left})"
+
+            elif days_left <= 7:
+                return f"마감 예정 (D-{days_left})"
+
+            else:
+                return f"예정 (D-{days_left})"
+
+        # 마감 상태와 표시용 데이터 생성
+        deadline_df["마감 상태"] = (
+            deadline_df["남은 일수"]
+            .apply(get_deadline_label)
+        )
+
+        deadline_df["마감일"] = (
+            deadline_df["due_date"]
+            .dt.strftime("%Y-%m-%d")
+        )
+
+        deadline_df["남은 기간"] = (
+            deadline_df["남은 일수"]
+            .apply(
+                lambda days:
+                f"D+{abs(days)}"
+                if days < 0
+                else "D-Day"
+                if days == 0
+                else f"D-{days}"
+            )
+        )
+
+        # 마감일이 빠른 순서로 정렬
+        deadline_df = deadline_df.sort_values(
+            by=["due_date", "importance"],
+            ascending=[True, True]
+        )
+
+        # 화면에 표시할 열 선택
+        deadline_display_df = deadline_df[
+            [
+                "id",
+                "title",
+                "category",
+                "importance",
+                "마감일",
+                "남은 기간",
+                "마감 상태"
+            ]
+        ].copy()
+
+        deadline_display_df.columns = [
+            "번호",
+            "업무명",
+            "분류",
+            "중요도",
+            "마감일",
+            "남은 기간",
+            "마감 상태"
+        ]
+
+        st.dataframe(
+            deadline_display_df,
+            width="stretch",
+            hide_index=True
+        )
+
+    st.caption(
+        f"마감일 미정인 미완료 업무: {no_deadline_count}건"
+    )
+
+
+# ==================================================
 # 업무 목록
 # ==================================================
 
@@ -385,6 +513,7 @@ else:
             filtered_df["category"] == selected_category
         ]
 
+    # 마감 상태 계산
     def get_deadline_status(row):
         if row["status"] == "완료":
             return "완료"
@@ -402,8 +531,14 @@ else:
         elif days_left == 0:
             return "오늘 마감"
 
+        elif days_left == 1:
+            return "내일 마감"
+
+        elif days_left <= 3:
+            return f"마감 임박 (D-{days_left})"
+
         elif days_left <= 7:
-            return f"7일 이내 (D-{days_left})"
+            return f"마감 예정 (D-{days_left})"
 
         else:
             return f"예정 (D-{days_left})"
