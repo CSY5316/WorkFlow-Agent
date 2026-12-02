@@ -6,6 +6,8 @@ import sqlite3
 import pandas as pd
 import streamlit as st
 
+from modules.task_parser import parse_task_text
+
 
 # 화면 기본 설정
 st.set_page_config(
@@ -83,10 +85,12 @@ def load_tasks():
         )
 
 
-# 데이터베이스 확인
+# 화면 제목
 st.title("📋 WorkFlow Agent")
 st.caption("취업 · 학습 · 개인 업무 통합 관리")
 
+
+# 데이터베이스 확인
 if not DB_PATH.exists():
     st.error(f"업무 데이터베이스를 찾을 수 없습니다: {DB_PATH}")
     st.stop()
@@ -107,32 +111,101 @@ if flash_message:
     st.success(flash_message)
 
 
-# 새 업무 등록
+# ==================================================
+# 새 업무 등록 및 자연어 분석
+# ==================================================
+
 st.divider()
 st.subheader("➕ 새 업무 등록")
 
+
+# 업무 등록 입력값 초기화
+st.session_state.setdefault("new_title", "")
+st.session_state.setdefault("new_category", "취업")
+st.session_state.setdefault("new_importance", "보통")
+st.session_state.setdefault("new_due_date", "")
+
+
+# 자연어 업무 입력
+st.markdown("#### 🤖 자연어로 업무 등록하기")
+
+with st.form("natural_language_form"):
+    natural_task_text = st.text_input(
+        "업무 내용을 입력하세요.",
+        placeholder="예: 내일 ERP 공부하기 중요도 높음"
+    )
+
+    parse_submitted = st.form_submit_button("문장 분석")
+
+
+# 자연어 문장 분석
+if parse_submitted:
+    if not natural_task_text.strip():
+        st.warning("분석할 업무 내용을 입력해 주세요.")
+
+    else:
+        try:
+            parsed = parse_task_text(
+                natural_task_text.strip()
+            )
+
+            if not parsed["title"]:
+                st.warning(
+                    "업무명을 추출하지 못했습니다. "
+                    "업무 내용을 구체적으로 입력해 주세요."
+                )
+
+            else:
+                # 분석 결과를 입력란에 반영
+                st.session_state["new_title"] = parsed["title"]
+                st.session_state["new_category"] = parsed["category"]
+                st.session_state["new_importance"] = parsed["importance"]
+                st.session_state["new_due_date"] = (
+                    parsed["due_date"] or ""
+                )
+
+                st.success("문장 분석이 완료되었습니다.")
+
+                st.caption(
+                    f"업무명: {parsed['title']} | "
+                    f"분류: {parsed['category']} | "
+                    f"중요도: {parsed['importance']} | "
+                    f"마감일: {parsed['due_date'] or '미정'}"
+                )
+
+        except Exception as error:
+            st.error(f"문장 분석 중 오류가 발생했습니다: {error}")
+
+
+# 분석 결과 확인 및 업무 등록
 with st.form("add_task_form"):
-    new_title = st.text_input("업무 이름")
+    new_title = st.text_input(
+        "업무 이름",
+        key="new_title"
+    )
 
     new_category = st.selectbox(
         "업무 분류",
-        ["취업", "학습", "개인"]
+        ["취업", "학습", "개인"],
+        key="new_category"
     )
 
     new_importance = st.selectbox(
         "업무 중요도",
         ["높음", "보통", "낮음"],
-        index=1
+        key="new_importance"
     )
 
     new_due_date = st.text_input(
         "마감일 (선택)",
-        placeholder="예: 2026-12-15"
+        placeholder="예: 2026-12-15",
+        key="new_due_date"
     )
 
     add_submitted = st.form_submit_button("업무 등록")
 
 
+# 업무 등록 처리
 if add_submitted:
     title_value = new_title.strip()
     due_value = new_due_date.strip() or None
@@ -164,6 +237,7 @@ if add_submitted:
                     st.warning(
                         "같은 업무 이름과 마감일이 이미 등록되어 있습니다."
                     )
+
                     st.caption(
                         f"기존 업무 ID: {duplicate[0]} / "
                         f"업무명: {duplicate[1]} / "
@@ -177,7 +251,10 @@ if add_submitted:
                             INSERT INTO tasks
                             (title, category, due_date, status,
                              importance, created_at)
-                            VALUES (?, ?, ?, '미완료', ?, datetime('now', 'localtime'))
+                            VALUES (
+                                ?, ?, ?, '미완료', ?,
+                                datetime('now', 'localtime')
+                            )
                             """,
                             (
                                 title_value,
@@ -193,10 +270,15 @@ if add_submitted:
                     st.rerun()
 
             except sqlite3.Error as error:
-                st.error(f"업무 등록 중 오류가 발생했습니다: {error}")
+                st.error(
+                    f"업무 등록 중 오류가 발생했습니다: {error}"
+                )
 
 
+# ==================================================
 # 날짜 데이터 처리
+# ==================================================
+
 if not df.empty:
     df["due_date"] = pd.to_datetime(
         df["due_date"],
@@ -206,7 +288,10 @@ if not df.empty:
 today = date.today()
 
 
+# ==================================================
 # 업무 현황 계산
+# ==================================================
+
 if df.empty:
     total_count = 0
     pending_count = 0
@@ -236,7 +321,10 @@ else:
     )
 
 
+# ==================================================
 # 주요 업무 지표
+# ==================================================
+
 st.divider()
 st.subheader("업무 현황")
 
@@ -257,7 +345,10 @@ st.progress(completion_rate)
 st.caption(f"{completion_rate * 100:.1f}% 완료")
 
 
+# ==================================================
 # 마감 임박 현황
+# ==================================================
+
 st.divider()
 st.subheader("마감 임박 현황")
 
@@ -267,7 +358,10 @@ col5.metric("7일 이내 마감", f"{due_soon_count}건")
 col6.metric("기한 초과", f"{overdue_count}건")
 
 
+# ==================================================
 # 업무 목록
+# ==================================================
+
 st.divider()
 st.subheader("업무 목록")
 
@@ -356,7 +450,10 @@ else:
     )
 
 
-# 웹에서 업무 완료 처리
+# ==================================================
+# 업무 완료 처리
+# ==================================================
+
 st.divider()
 st.subheader("✅ 업무 완료 처리")
 
@@ -403,7 +500,10 @@ else:
             st.warning("업무 상태가 변경되지 않았습니다.")
 
 
-# 웹에서 업무 수정
+# ==================================================
+# 업무 수정
+# ==================================================
+
 st.divider()
 st.subheader("✏️ 업무 수정")
 
@@ -530,10 +630,15 @@ else:
                         st.rerun()
 
                 except sqlite3.Error as error:
-                    st.error(f"업무 수정 중 오류가 발생했습니다: {error}")
+                    st.error(
+                        f"업무 수정 중 오류가 발생했습니다: {error}"
+                    )
 
 
+# ==================================================
 # 업무 삭제
+# ==================================================
+
 st.divider()
 st.subheader("🗑️ 업무 삭제")
 
@@ -585,7 +690,10 @@ else:
                 st.error(f"삭제 중 오류가 발생했습니다: {error}")
 
 
+# ==================================================
 # 오늘의 업무 우선순위 추천
+# ==================================================
+
 st.divider()
 st.subheader("⭐ 오늘의 업무 우선순위")
 
@@ -718,7 +826,10 @@ else:
         )
 
 
+# ==================================================
 # 데이터 새로고침
+# ==================================================
+
 st.divider()
 
 if st.button("🔄 데이터 새로고침"):
