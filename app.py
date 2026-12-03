@@ -24,6 +24,8 @@ from modules.recurring_tasks import (
 
 from modules.priority_score import calculate_priority as calculate_priority_score
 from modules.daily_plan import recommend_daily_tasks
+from modules.schedule_builder import build_daily_schedule
+
 
 # ==================================================
 # 화면 기본 설정
@@ -1413,7 +1415,6 @@ else:
                 width="stretch"
             )
 
-
         # ==================================================
         # 하루 가용 시간 기반 일정 추천
         # ==================================================
@@ -1440,6 +1441,8 @@ else:
             orient="records"
         )
 
+        # 먼저 추천 결과를 생성한다.
+        # 이후의 시간표 생성 기능에서 이 결과를 사용한다.
         daily_plan = recommend_daily_tasks(
             daily_tasks,
             int(available_minutes)
@@ -1538,7 +1541,8 @@ else:
                     "category": "분류",
                     "importance": "중요도",
                     "due_date": "마감일",
-                    "estimated_minutes": "예상 소요 시간(분)"
+                    "estimated_minutes": "예상 소요 시간(분)",
+                    "우선순위 점수": "우선순위 점수"
                 }
             )
 
@@ -1555,6 +1559,94 @@ else:
                 deferred_display_df,
                 hide_index=True,
                 width="stretch"
+            )
+
+        # ==================================================
+        # 실제 하루 일정표 생성
+        # ==================================================
+
+        st.divider()
+        st.subheader("🕒 오늘의 자동 시간표")
+
+        st.caption(
+            "가용 시간 안에 배정된 업무를 시작 시간부터 순서대로 배치합니다."
+        )
+
+        schedule_start_time = st.text_input(
+            "하루 시작 시간 (HH:MM)",
+            value="09:00",
+            key="schedule_start_time"
+        )
+
+        schedule_break_minutes = st.number_input(
+            "업무 사이 휴식 시간 (분)",
+            min_value=0,
+            max_value=60,
+            value=10,
+            step=5,
+            key="schedule_break_minutes"
+        )
+
+        # daily_plan 계산이 완료된 뒤 시간표를 생성한다.
+        if daily_plan["selected_tasks"]:
+
+            try:
+                schedule_result = build_daily_schedule(
+                    tasks=daily_plan["selected_tasks"],
+                    start_time=schedule_start_time,
+                    break_minutes=int(schedule_break_minutes)
+                )
+
+                # 일정 요약
+                schedule_col1, schedule_col2, schedule_col3 = (
+                    st.columns(3)
+                )
+
+                schedule_col1.metric(
+                    "총 업무 시간",
+                    f"{schedule_result['total_work_minutes']}분"
+                )
+
+                schedule_col2.metric(
+                    "총 휴식 시간",
+                    f"{schedule_result['total_break_minutes']}분"
+                )
+
+                schedule_col3.metric(
+                    "업무 종료 예정",
+                    schedule_result["finish_time"]
+                )
+
+                # 시간표 표시
+                schedule_df = pd.DataFrame(
+                    schedule_result["schedule"]
+                )
+
+                st.markdown("#### 📅 시간대별 일정")
+
+                st.dataframe(
+                    schedule_df[
+                        [
+                            "유형",
+                            "시작",
+                            "종료",
+                            "일정",
+                            "소요 시간(분)",
+                            "분류",
+                            "중요도"
+                        ]
+                    ],
+                    hide_index=True,
+                    width="stretch"
+                )
+
+            except ValueError as error:
+                st.error(f"시간표 생성 오류: {error}")
+
+        else:
+            st.info(
+                "오늘 가용 시간 안에 배정된 업무가 없어 "
+                "시간표를 생성할 수 없습니다."
             )
 
 
