@@ -51,6 +51,7 @@ def get_connection():
 
 
 def ensure_importance_column():
+    """tasks 테이블에 필요한 컬럼이 있는지 확인하고 없으면 추가한다."""
     with get_connection() as conn:
         columns = [
             row[1]
@@ -66,6 +67,12 @@ def ensure_importance_column():
             conn.execute("""
                 ALTER TABLE tasks
                 ADD COLUMN importance TEXT NOT NULL DEFAULT '보통'
+            """)
+
+        if "estimated_minutes" not in columns:
+            conn.execute("""
+                ALTER TABLE tasks
+                ADD COLUMN estimated_minutes INTEGER NOT NULL DEFAULT 60
             """)
 
 
@@ -91,10 +98,18 @@ def find_duplicate(title, due_date, exclude_id=None):
 
 
 def load_tasks():
+    """업무 목록과 예상 소요 시간을 함께 불러온다."""
     with get_connection() as conn:
         return pd.read_sql_query(
             """
-            SELECT id, title, category, due_date, status, importance
+            SELECT
+                id,
+                title,
+                category,
+                due_date,
+                status,
+                importance,
+                estimated_minutes
             FROM tasks
             ORDER BY
                 CASE WHEN due_date IS NULL THEN 1 ELSE 0 END,
@@ -304,7 +319,6 @@ try:
             hide_index=True
         )
 
-        # 상태 변경할 정기 업무 선택
         st.markdown("#### 정기 업무 상태 관리")
 
         rule_options = {
@@ -323,7 +337,6 @@ try:
 
         selected_rule = rule_options[selected_rule_label]
 
-        # 현재 상태의 반대 상태로 변경
         next_active = not bool(selected_rule["is_active"])
 
         if next_active:
@@ -459,6 +472,14 @@ with st.form("add_task_form"):
         key="new_due_date"
     )
 
+    new_estimated_minutes = st.number_input(
+        "예상 소요 시간 (분)",
+        min_value=5,
+        max_value=1440,
+        value=60,
+        step=5
+    )
+
     add_submitted = st.form_submit_button("업무 등록")
 
 
@@ -505,10 +526,17 @@ if add_submitted:
                         conn.execute(
                             """
                             INSERT INTO tasks
-                            (title, category, due_date, status,
-                             importance, created_at)
+                            (
+                                title,
+                                category,
+                                due_date,
+                                status,
+                                importance,
+                                estimated_minutes,
+                                created_at
+                            )
                             VALUES (
-                                ?, ?, ?, '미완료', ?,
+                                ?, ?, ?, '미완료', ?, ?,
                                 datetime('now', 'localtime')
                             )
                             """,
@@ -516,7 +544,8 @@ if add_submitted:
                                 title_value,
                                 new_category,
                                 due_value,
-                                new_importance
+                                new_importance,
+                                int(new_estimated_minutes)
                             )
                         )
 
@@ -886,6 +915,10 @@ else:
         .fillna("미정")
     )
 
+    display_df["예상 소요 시간"] = (
+        display_df["estimated_minutes"].astype(str) + "분"
+    )
+
     display_df = display_df[
         [
             "id",
@@ -893,6 +926,7 @@ else:
             "category",
             "importance",
             "마감일",
+            "예상 소요 시간",
             "status",
             "마감 현황"
         ]
@@ -904,6 +938,7 @@ else:
         "분류",
         "중요도",
         "마감일",
+        "예상 소요 시간",
         "상태",
         "마감 현황"
     ]
@@ -995,6 +1030,9 @@ else:
     current_title = str(selected_task["title"])
     current_category = str(selected_task["category"])
     current_importance = str(selected_task["importance"])
+    current_estimated_minutes = int(
+        selected_task["estimated_minutes"]
+    )
 
     current_due = selected_task["due_date"]
 
@@ -1034,6 +1072,14 @@ else:
             "마감일 (비우면 마감일 삭제)",
             value=current_due,
             placeholder="YYYY-MM-DD"
+        )
+
+        edit_estimated_minutes = st.number_input(
+            "예상 소요 시간 (분)",
+            min_value=5,
+            max_value=1440,
+            value=current_estimated_minutes,
+            step=5
         )
 
         edit_submitted = st.form_submit_button("업무 수정")
@@ -1077,7 +1123,8 @@ else:
                                 SET title = ?,
                                     category = ?,
                                     due_date = ?,
-                                    importance = ?
+                                    importance = ?,
+                                    estimated_minutes = ?
                                 WHERE id = ?
                                 """,
                                 (
@@ -1085,6 +1132,7 @@ else:
                                     edit_category,
                                     due_value,
                                     edit_importance,
+                                    int(edit_estimated_minutes),
                                     selected_edit_id
                                 )
                             )
@@ -1166,7 +1214,9 @@ if df.empty:
     st.info("등록된 업무가 없습니다.")
 
 else:
-    pending_df = df[df["status"] == "미완료"].copy()
+    pending_df = df[
+        df["status"] == "미완료"
+    ].copy()
 
     if pending_df.empty:
         st.success("모든 업무를 완료했습니다!")
@@ -1177,92 +1227,161 @@ else:
             errors="coerce"
         ).dt.date
 
-        importance_order = {
-            "높음": 0,
-            "보통": 1,
-            "낮음": 2
-        }
-
-        pending_df["importance_order"] = (
-            pending_df["importance"]
-            .map(importance_order)
-            .fillna(1)
+        pending_df["estimated_minutes"] = (
+            pd.to_numeric(
+                pending_df["estimated_minutes"],
+                errors="coerce"
+            )
+            .fillna(60)
+            .clip(lower=5)
         )
 
-        def get_priority_info(row):
+        def calculate_priority(row):
             due_date = row["due_date_parsed"]
             importance = row["importance"]
+            estimated_minutes = int(
+                row["estimated_minutes"]
+            )
 
+            # 1. 마감 긴급성 점수 (최대 50점)
             if pd.isna(due_date):
-                return (
-                    5,
-                    "마감일 미정",
-                    f"{importance} 중요도 · 마감일 설정 필요"
-                )
-
-            days_left = (due_date - today).days
-
-            if days_left < 0:
-                label = "긴급"
-                deadline_reason = f"마감일 {abs(days_left)}일 초과"
-                order = 0
-
-            elif days_left == 0:
-                label = "최우선"
-                deadline_reason = "오늘 마감"
-                order = 1
-
-            elif days_left <= 3:
-                label = "높음"
-                deadline_reason = f"마감까지 {days_left}일"
-                order = 2
-
-            elif days_left <= 7:
-                label = "보통"
-                deadline_reason = f"마감까지 {days_left}일"
-                order = 3
+                deadline_score = 0
+                deadline_reason = "마감일 미정"
 
             else:
-                label = "여유"
-                deadline_reason = f"마감까지 {days_left}일"
-                order = 4
+                days_left = (due_date - today).days
 
-            reason = f"{importance} 중요도 · {deadline_reason}"
+                if days_left < 0:
+                    deadline_score = 50
+                    deadline_reason = (
+                        f"마감일 {abs(days_left)}일 초과"
+                    )
 
-            return (order, label, reason)
+                elif days_left == 0:
+                    deadline_score = 45
+                    deadline_reason = "오늘 마감"
 
-        priority_info = pending_df.apply(
-            get_priority_info,
+                elif days_left <= 3:
+                    deadline_score = 35
+                    deadline_reason = (
+                        f"마감까지 {days_left}일"
+                    )
+
+                elif days_left <= 7:
+                    deadline_score = 25
+                    deadline_reason = (
+                        f"마감까지 {days_left}일"
+                    )
+
+                elif days_left <= 14:
+                    deadline_score = 15
+                    deadline_reason = (
+                        f"마감까지 {days_left}일"
+                    )
+
+                else:
+                    deadline_score = 5
+                    deadline_reason = (
+                        f"마감까지 {days_left}일"
+                    )
+
+            # 2. 업무 중요도 점수 (최대 30점)
+            importance_scores = {
+                "높음": 30,
+                "보통": 20,
+                "낮음": 10
+            }
+
+            importance_score = importance_scores.get(
+                importance,
+                20
+            )
+
+            # 3. 예상 소요 시간 점수 (최대 15점)
+            if estimated_minutes <= 30:
+                duration_score = 15
+
+            elif estimated_minutes <= 60:
+                duration_score = 12
+
+            elif estimated_minutes <= 120:
+                duration_score = 8
+
+            else:
+                duration_score = 5
+
+            # 4. 최종 우선순위 점수
+            total_score = (
+                deadline_score
+                + importance_score
+                + duration_score
+            )
+
+            # 우선순위 등급
+            if total_score >= 75:
+                priority_label = "최우선"
+
+            elif total_score >= 60:
+                priority_label = "높음"
+
+            elif total_score >= 40:
+                priority_label = "보통"
+
+            else:
+                priority_label = "여유"
+
+            # 추천 이유
+            reason = (
+                f"{importance} 중요도 "
+                f"({importance_score}점) · "
+                f"{deadline_reason} "
+                f"({deadline_score}점) · "
+                f"예상 {estimated_minutes}분 "
+                f"({duration_score}점)"
+            )
+
+            return pd.Series({
+                "우선순위 점수": total_score,
+                "우선순위": priority_label,
+                "추천 이유": reason
+            })
+
+        # 모든 미완료 업무의 점수 계산
+        priority_results = pending_df.apply(
+            calculate_priority,
             axis=1
         )
 
-        pending_df["priority_order"] = [
-            item[0] for item in priority_info
-        ]
+        pending_df = pd.concat(
+            [
+                pending_df,
+                priority_results
+            ],
+            axis=1
+        )
 
-        pending_df["우선순위"] = [
-            item[1] for item in priority_info
-        ]
-
-        pending_df["추천 이유"] = [
-            item[2] for item in priority_info
-        ]
-
+        # 점수가 높은 업무부터 정렬
         pending_df = pending_df.sort_values(
             by=[
-                "priority_order",
-                "importance_order",
+                "우선순위 점수",
                 "due_date_parsed"
+            ],
+            ascending=[
+                False,
+                True
             ],
             na_position="last"
         )
 
+        # 화면 표시용 데이터 구성
         priority_display_df = pending_df[
             [
                 "title",
                 "category",
                 "importance",
                 "due_date",
+                "estimated_minutes",
+                "우선순위 점수",
                 "우선순위",
                 "추천 이유"
             ]
@@ -1271,7 +1390,8 @@ else:
                 "title": "업무명",
                 "category": "분류",
                 "importance": "중요도",
-                "due_date": "마감일"
+                "due_date": "마감일",
+                "estimated_minutes": "예상 소요 시간(분)"
             }
         )
 
@@ -1284,11 +1404,112 @@ else:
             .fillna("미정")
         )
 
+        st.caption(
+            "마감 긴급성(50점) + 중요도(30점) "
+            "+ 예상 소요 시간(15점)으로 평가합니다."
+        )
+
+        # 전체 우선순위 목록
+        st.markdown("#### 📋 전체 업무 우선순위")
+
         st.dataframe(
             priority_display_df,
             hide_index=True,
             width="stretch"
         )
+
+        # ==================================================
+        # 오늘 먼저 처리할 업무 추천
+        # ==================================================
+
+        st.divider()
+        st.subheader("🎯 오늘 먼저 처리할 업무")
+
+        # 우선순위 점수가 높은 미완료 업무 최대 3개 추천
+        today_recommendations = pending_df.head(3).copy()
+
+        today_display_df = today_recommendations[
+            [
+                "title",
+                "category",
+                "importance",
+                "due_date",
+                "estimated_minutes",
+                "우선순위 점수",
+                "우선순위"
+            ]
+        ].rename(
+            columns={
+                "title": "업무명",
+                "category": "분류",
+                "importance": "중요도",
+                "due_date": "마감일",
+                "estimated_minutes": "예상 소요 시간(분)"
+            }
+        )
+
+        today_display_df["마감일"] = (
+            pd.to_datetime(
+                today_display_df["마감일"],
+                errors="coerce"
+            )
+            .dt.strftime("%Y-%m-%d")
+            .fillna("미정")
+        )
+
+        st.caption(
+            "미완료 업무 중 우선순위 점수가 높은 업무 최대 3개를 추천합니다."
+        )
+
+        st.dataframe(
+            today_display_df,
+            hide_index=True,
+            width="stretch"
+        )
+
+        # 오늘 처리 추천 업무
+        st.divider()
+        st.subheader("🔥 오늘 처리 추천")
+
+        today_tasks = priority_display_df[
+            priority_display_df["우선순위 점수"] >= 60
+        ].copy()
+
+        if today_tasks.empty:
+            st.success("오늘 우선 처리할 업무가 없습니다.")
+
+        else:
+            st.caption(
+                f"오늘 처리 추천 업무: {len(today_tasks)}건"
+            )
+
+            st.dataframe(
+                today_tasks,
+                hide_index=True,
+                width="stretch"
+            )
+
+        # 이후 처리 가능 업무
+        st.divider()
+        st.subheader("📌 이후 처리 가능")
+
+        later_tasks = priority_display_df[
+            priority_display_df["우선순위 점수"] < 60
+        ].copy()
+
+        if later_tasks.empty:
+            st.success("이후 처리할 업무가 없습니다.")
+
+        else:
+            st.caption(
+                f"이후 처리 가능 업무: {len(later_tasks)}건"
+            )
+
+            st.dataframe(
+                later_tasks,
+                hide_index=True,
+                width="stretch"
+            )
 
 
 # ==================================================
