@@ -23,7 +23,7 @@ from modules.recurring_tasks import (
 )
 
 from modules.priority_score import calculate_priority as calculate_priority_score
-
+from modules.daily_plan import recommend_daily_tasks
 
 # ==================================================
 # 화면 기본 설정
@@ -1409,6 +1409,150 @@ else:
 
             st.dataframe(
                 later_tasks,
+                hide_index=True,
+                width="stretch"
+            )
+
+
+        # ==================================================
+        # 하루 가용 시간 기반 일정 추천
+        # ==================================================
+
+        st.divider()
+        st.subheader("🗓️ 하루 가용 시간 기반 일정 추천")
+
+        st.caption(
+            "오늘 업무에 사용할 수 있는 시간을 설정하면 "
+            "우선순위와 예상 소요 시간을 고려해 업무를 추천합니다."
+        )
+
+        available_minutes = st.number_input(
+            "오늘 업무 가능 시간 (분)",
+            min_value=30,
+            max_value=1440,
+            value=240,
+            step=30,
+            key="daily_available_minutes"
+        )
+
+        # 미완료 업무를 일정 추천 모듈에 전달
+        daily_tasks = pending_df.to_dict(
+            orient="records"
+        )
+
+        daily_plan = recommend_daily_tasks(
+            daily_tasks,
+            int(available_minutes)
+        )
+
+        # 일정 요약
+        metric1, metric2, metric3 = st.columns(3)
+
+        metric1.metric(
+            "하루 가용 시간",
+            f"{daily_plan['available_minutes']}분"
+        )
+
+        metric2.metric(
+            "추천 업무 소요 시간",
+            f"{daily_plan['used_minutes']}분"
+        )
+
+        metric3.metric(
+            "남은 시간",
+            f"{daily_plan['remaining_minutes']}분"
+        )
+
+        # 추천 업무 목록
+        st.markdown("#### ✅ 오늘 처리 추천 업무")
+
+        selected_daily_df = pd.DataFrame(
+            daily_plan["selected_tasks"]
+        )
+
+        if selected_daily_df.empty:
+            st.info(
+                "설정한 시간 안에 추천할 수 있는 업무가 없습니다."
+            )
+
+        else:
+            daily_display_df = selected_daily_df[
+                [
+                    "title",
+                    "category",
+                    "importance",
+                    "due_date",
+                    "estimated_minutes",
+                    "우선순위 점수"
+                ]
+            ].rename(
+                columns={
+                    "title": "업무명",
+                    "category": "분류",
+                    "importance": "중요도",
+                    "due_date": "마감일",
+                    "estimated_minutes": "예상 소요 시간(분)"
+                }
+            )
+
+            daily_display_df["마감일"] = (
+                pd.to_datetime(
+                    daily_display_df["마감일"],
+                    errors="coerce"
+                )
+                .dt.strftime("%Y-%m-%d")
+                .fillna("미정")
+            )
+
+            st.dataframe(
+                daily_display_df,
+                hide_index=True,
+                width="stretch"
+            )
+
+        # 가용 시간을 초과하거나 배정하지 못한 업무
+        st.markdown("#### 📌 이후 처리할 업무")
+
+        deferred_daily_df = pd.DataFrame(
+            daily_plan["deferred_tasks"]
+        )
+
+        if deferred_daily_df.empty:
+            st.success(
+                "모든 미완료 업무를 오늘 가용 시간 안에 배정했습니다!"
+            )
+
+        else:
+            deferred_display_df = deferred_daily_df[
+                [
+                    "title",
+                    "category",
+                    "importance",
+                    "due_date",
+                    "estimated_minutes",
+                    "우선순위 점수"
+                ]
+            ].rename(
+                columns={
+                    "title": "업무명",
+                    "category": "분류",
+                    "importance": "중요도",
+                    "due_date": "마감일",
+                    "estimated_minutes": "예상 소요 시간(분)"
+                }
+            )
+
+            deferred_display_df["마감일"] = (
+                pd.to_datetime(
+                    deferred_display_df["마감일"],
+                    errors="coerce"
+                )
+                .dt.strftime("%Y-%m-%d")
+                .fillna("미정")
+            )
+
+            st.dataframe(
+                deferred_display_df,
                 hide_index=True,
                 width="stretch"
             )
