@@ -22,6 +22,8 @@ from modules.recurring_tasks import (
     update_recurring_rule_status
 )
 
+from modules.priority_score import calculate_priority as calculate_priority_score
+
 
 # ==================================================
 # 화면 기본 설정
@@ -1236,117 +1238,17 @@ else:
             .clip(lower=5)
         )
 
+        # 새 모듈을 호출하여 모든 미완료 업무의 점수를 계산
         def calculate_priority(row):
-            due_date = row["due_date_parsed"]
-            importance = row["importance"]
-            estimated_minutes = int(
-                row["estimated_minutes"]
+            result = calculate_priority_score(
+                due_date=row["due_date_parsed"],
+                importance=row["importance"],
+                estimated_minutes=row["estimated_minutes"],
+                today=today
             )
 
-            # 1. 마감 긴급성 점수 (최대 50점)
-            if pd.isna(due_date):
-                deadline_score = 0
-                deadline_reason = "마감일 미정"
+            return pd.Series(result)
 
-            else:
-                days_left = (due_date - today).days
-
-                if days_left < 0:
-                    deadline_score = 50
-                    deadline_reason = (
-                        f"마감일 {abs(days_left)}일 초과"
-                    )
-
-                elif days_left == 0:
-                    deadline_score = 45
-                    deadline_reason = "오늘 마감"
-
-                elif days_left <= 3:
-                    deadline_score = 35
-                    deadline_reason = (
-                        f"마감까지 {days_left}일"
-                    )
-
-                elif days_left <= 7:
-                    deadline_score = 25
-                    deadline_reason = (
-                        f"마감까지 {days_left}일"
-                    )
-
-                elif days_left <= 14:
-                    deadline_score = 15
-                    deadline_reason = (
-                        f"마감까지 {days_left}일"
-                    )
-
-                else:
-                    deadline_score = 5
-                    deadline_reason = (
-                        f"마감까지 {days_left}일"
-                    )
-
-            # 2. 업무 중요도 점수 (최대 30점)
-            importance_scores = {
-                "높음": 30,
-                "보통": 20,
-                "낮음": 10
-            }
-
-            importance_score = importance_scores.get(
-                importance,
-                20
-            )
-
-            # 3. 예상 소요 시간 점수 (최대 15점)
-            if estimated_minutes <= 30:
-                duration_score = 15
-
-            elif estimated_minutes <= 60:
-                duration_score = 12
-
-            elif estimated_minutes <= 120:
-                duration_score = 8
-
-            else:
-                duration_score = 5
-
-            # 4. 최종 우선순위 점수
-            total_score = (
-                deadline_score
-                + importance_score
-                + duration_score
-            )
-
-            # 우선순위 등급
-            if total_score >= 75:
-                priority_label = "최우선"
-
-            elif total_score >= 60:
-                priority_label = "높음"
-
-            elif total_score >= 40:
-                priority_label = "보통"
-
-            else:
-                priority_label = "여유"
-
-            # 추천 이유
-            reason = (
-                f"{importance} 중요도 "
-                f"({importance_score}점) · "
-                f"{deadline_reason} "
-                f"({deadline_score}점) · "
-                f"예상 {estimated_minutes}분 "
-                f"({duration_score}점)"
-            )
-
-            return pd.Series({
-                "우선순위 점수": total_score,
-                "우선순위": priority_label,
-                "추천 이유": reason
-            })
-
-        # 모든 미완료 업무의 점수 계산
         priority_results = pending_df.apply(
             calculate_priority,
             axis=1
