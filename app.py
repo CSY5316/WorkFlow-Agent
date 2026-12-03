@@ -1329,7 +1329,6 @@ else:
         st.divider()
         st.subheader("🎯 오늘 먼저 처리할 업무")
 
-        # 우선순위 점수가 높은 미완료 업무 최대 3개 추천
         today_recommendations = pending_df.head(3).copy()
 
         today_display_df = today_recommendations[
@@ -1436,13 +1435,10 @@ else:
             key="daily_available_minutes"
         )
 
-        # 미완료 업무를 일정 추천 모듈에 전달
         daily_tasks = pending_df.to_dict(
             orient="records"
         )
 
-        # 먼저 추천 결과를 생성한다.
-        # 이후의 시간표 생성 기능에서 이 결과를 사용한다.
         daily_plan = recommend_daily_tasks(
             daily_tasks,
             int(available_minutes)
@@ -1562,6 +1558,54 @@ else:
             )
 
         # ==================================================
+        # 시간표에 포함할 업무 직접 선택
+        # ==================================================
+
+        st.divider()
+        st.subheader("☑️ 시간표에 포함할 업무 선택")
+
+        st.caption(
+            "자동 추천된 업무 중 실제로 오늘 수행할 업무를 선택하세요. "
+            "선택을 변경하면 시간표가 자동으로 다시 계산됩니다."
+        )
+
+        selected_schedule_tasks = []
+
+        if daily_plan["selected_tasks"]:
+
+            for task in daily_plan["selected_tasks"]:
+
+                task_id = int(task["id"])
+
+                checkbox_key = f"schedule_include_{task_id}"
+
+                # 새로 추천된 업무는 기본적으로 선택 상태로 표시
+                if checkbox_key not in st.session_state:
+                    st.session_state[checkbox_key] = True
+
+                include_task = st.checkbox(
+                    (
+                        f"{task['title']} "
+                        f"({task['estimated_minutes']}분)"
+                    ),
+                    key=checkbox_key
+                )
+
+                if include_task:
+                    selected_schedule_tasks.append(task)
+
+            st.caption(
+                f"선택된 업무: {len(selected_schedule_tasks)}건 / "
+                f"추천 업무: {len(daily_plan['selected_tasks'])}건"
+            )
+
+        else:
+            st.info(
+                "선택할 추천 업무가 없습니다. "
+                "하루 가용 시간이나 미완료 업무를 확인해 주세요."
+            )
+
+        # ==================================================
         # 실제 하루 일정표 생성
         # ==================================================
 
@@ -1569,7 +1613,7 @@ else:
         st.subheader("🕒 오늘의 자동 시간표")
 
         st.caption(
-            "가용 시간 안에 배정된 업무를 시작 시간부터 순서대로 배치합니다."
+            "직접 선택한 업무만 시작 시간부터 순서대로 배치합니다."
         )
 
         schedule_start_time = st.text_input(
@@ -1587,12 +1631,11 @@ else:
             key="schedule_break_minutes"
         )
 
-        # daily_plan 계산이 완료된 뒤 시간표를 생성한다.
-        if daily_plan["selected_tasks"]:
+        if selected_schedule_tasks:
 
             try:
                 schedule_result = build_daily_schedule(
-                    tasks=daily_plan["selected_tasks"],
+                    tasks=selected_schedule_tasks,
                     start_time=schedule_start_time,
                     break_minutes=int(schedule_break_minutes)
                 )
@@ -1603,7 +1646,7 @@ else:
                 )
 
                 schedule_col1.metric(
-                    "총 업무 시간",
+                    "선택 업무 시간",
                     f"{schedule_result['total_work_minutes']}분"
                 )
 
@@ -1645,8 +1688,7 @@ else:
 
         else:
             st.info(
-                "오늘 가용 시간 안에 배정된 업무가 없어 "
-                "시간표를 생성할 수 없습니다."
+                "시간표에 포함할 업무를 하나 이상 선택해 주세요."
             )
 
 
