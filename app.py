@@ -26,6 +26,11 @@ from modules.priority_score import calculate_priority as calculate_priority_scor
 from modules.daily_plan import recommend_daily_tasks
 from modules.schedule_builder import build_daily_schedule
 
+from modules.schedule_storage import (
+    save_schedule,
+    get_saved_schedules,
+    load_schedule
+)
 
 # ==================================================
 # 화면 기본 설정
@@ -1631,6 +1636,7 @@ else:
             key="schedule_break_minutes"
         )
 
+        schedule_result = None
         if selected_schedule_tasks:
 
             try:
@@ -1690,6 +1696,117 @@ else:
             st.info(
                 "시간표에 포함할 업무를 하나 이상 선택해 주세요."
             )
+
+
+        # ==================================================
+        # 시간표 저장 기능
+        # ==================================================
+
+        st.divider()
+        st.subheader("💾 시간표 저장 및 불러오기")
+
+        schedule_name = st.text_input(
+            "저장할 시간표 이름",
+            value="오늘의 시간표",
+            key="saved_schedule_name"
+        )
+
+        if st.button("💾 현재 시간표 저장"):
+
+            if schedule_result is None:
+                st.warning("먼저 시간표를 생성해 주세요.")
+
+            else:
+                try:
+                    saved_id = save_schedule(
+                        schedule_result,
+                        schedule_name
+                    )
+
+                    st.success(
+                        f"시간표가 저장되었습니다. (번호: {saved_id})"
+                    )
+
+                except (ValueError, TypeError, sqlite3.Error) as error:
+                    st.error(f"시간표 저장 오류: {error}")
+
+        # ==================================================
+        # 저장된 시간표 목록
+        # ==================================================
+
+        st.markdown("#### 📂 저장된 시간표")
+
+        try:
+            saved_schedules = get_saved_schedules()
+
+            if saved_schedules:
+
+                schedule_options = {
+                    item["id"]: (
+                        f"{item['schedule_date']} | "
+                        f"{item['schedule_name']} | "
+                        f"{item['start_time']}~{item['finish_time']}"
+                    )
+                    for item in saved_schedules
+                }
+
+                selected_saved_id = st.selectbox(
+                    "불러올 시간표 선택",
+                    options=list(schedule_options.keys()),
+                    format_func=lambda value: schedule_options[value],
+                    key="selected_saved_schedule"
+                )
+
+                if st.button("📥 선택한 시간표 불러오기"):
+
+                    loaded_schedule = load_schedule(
+                        selected_saved_id
+                    )
+
+                    if loaded_schedule is not None:
+                        st.session_state["loaded_schedule_data"] = (
+                            loaded_schedule
+                        )
+
+                        st.success("저장된 시간표를 불러왔습니다.")
+
+                    else:
+                        st.warning("해당 시간표를 찾을 수 없습니다.")
+
+                # 불러온 시간표 표시
+                loaded_schedule = st.session_state.get(
+                    "loaded_schedule_data"
+                )
+
+                if loaded_schedule is not None:
+
+                    st.markdown(
+                        f"#### 📅 {loaded_schedule['schedule_name']}"
+                    )
+
+                    st.caption(
+                        f"저장 날짜: {loaded_schedule['schedule_date']} | "
+                        f"업무 시간: "
+                        f"{loaded_schedule['total_work_minutes']}분 | "
+                        f"휴식 시간: "
+                        f"{loaded_schedule['total_break_minutes']}분"
+                    )
+
+                    loaded_df = pd.DataFrame(
+                        loaded_schedule["schedule"]
+                    )
+
+                    st.dataframe(
+                        loaded_df,
+                        hide_index=True,
+                        width="stretch"
+                    )
+
+            else:
+                st.info("아직 저장된 시간표가 없습니다.")
+
+        except (sqlite3.Error, ValueError, TypeError) as error:
+            st.error(f"저장된 시간표 조회 오류: {error}")
 
 
 # ==================================================
