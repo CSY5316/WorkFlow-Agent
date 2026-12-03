@@ -8,9 +8,18 @@ import streamlit as st
 
 from modules.task_parser import parse_task_text
 from modules.deadline_alert import get_deadline_alert
+
 from modules.desktop_notifier import (
     ensure_notification_table,
     send_desktop_notification_once
+)
+
+from modules.recurring_tasks import (
+    ensure_recurring_rule_table,
+    generate_due_recurring_tasks,
+    create_recurring_rule,
+    get_recurring_rules,
+    update_recurring_rule_status
 )
 
 
@@ -41,7 +50,6 @@ def get_connection():
     return sqlite3.connect(DB_PATH, timeout=10)
 
 
-# 데이터베이스에 중요도 컬럼 추가
 def ensure_importance_column():
     with get_connection() as conn:
         columns = [
@@ -61,7 +69,6 @@ def ensure_importance_column():
             """)
 
 
-# 중복 업무 조회 함수
 def find_duplicate(title, due_date, exclude_id=None):
     query = """
         SELECT id, title, due_date
@@ -83,7 +90,6 @@ def find_duplicate(title, due_date, exclude_id=None):
         return conn.execute(query, params).fetchone()
 
 
-# 데이터베이스에서 업무 불러오기
 def load_tasks():
     with get_connection() as conn:
         return pd.read_sql_query(
@@ -110,9 +116,18 @@ if not DB_PATH.exists():
     st.error(f"업무 데이터베이스를 찾을 수 없습니다: {DB_PATH}")
     st.stop()
 
+
+generated_recurring_count = 0
+
 try:
     ensure_importance_column()
     ensure_notification_table(DB_PATH)
+    ensure_recurring_rule_table(DB_PATH)
+
+    generated_recurring_count = generate_due_recurring_tasks(
+        DB_PATH
+    )
+
     df = load_tasks()
 
 except sqlite3.Error as error:
@@ -120,11 +135,244 @@ except sqlite3.Error as error:
     st.stop()
 
 
-# 등록 완료 메시지 표시
+# ==================================================
+# 등록 및 자동 생성 완료 메시지
+# ==================================================
+
 flash_message = st.session_state.pop("flash_message", None)
 
 if flash_message:
     st.success(flash_message)
+
+if generated_recurring_count > 0:
+    st.success(
+        f"정기 업무 {generated_recurring_count}건이 자동 생성되었습니다!"
+    )
+
+
+# ==================================================
+# 정기 업무 등록
+# ==================================================
+
+st.divider()
+st.subheader("🔁 정기 업무 등록")
+
+st.caption(
+    "반복 주기를 설정하면 지정한 날짜에 업무가 자동 생성됩니다."
+)
+
+weekday_options = {
+    "월요일": 0,
+    "화요일": 1,
+    "수요일": 2,
+    "목요일": 3,
+    "금요일": 4,
+    "토요일": 5,
+    "일요일": 6
+}
+
+with st.form("recurring_rule_form"):
+
+    recurring_title = st.text_input(
+        "반복 업무명",
+        placeholder="예: ERP 공부하기"
+    )
+
+    recurring_category = st.selectbox(
+        "업무 분류",
+        ["취업", "학습", "개인"],
+        key="recurring_category"
+    )
+
+    recurring_importance = st.selectbox(
+        "업무 중요도",
+        ["높음", "보통", "낮음"],
+        key="recurring_importance"
+    )
+
+    recurring_frequency = st.selectbox(
+        "반복 주기",
+        ["매일", "매주", "매월"],
+        key="recurring_frequency"
+    )
+
+    recurring_first_date = st.date_input(
+        "최초 업무 생성일",
+        value=date.today(),
+        key="recurring_first_date"
+    )
+
+    recurring_weekday = st.selectbox(
+        "반복 요일 (매주 선택 시 사용)",
+        list(weekday_options.keys())
+    )
+
+    recurring_day = st.number_input(
+        "반복 날짜 (매월 선택 시 사용)",
+        min_value=1,
+        max_value=31,
+        value=date.today().day
+    )
+
+    recurring_submitted = st.form_submit_button(
+        "정기 업무 등록"
+    )
+
+
+if recurring_submitted:
+
+    if not recurring_title.strip():
+        st.error("반복 업무명을 입력해 주세요.")
+
+    else:
+        try:
+            rule_id = create_recurring_rule(
+                db_path=DB_PATH,
+                title=recurring_title,
+                category=recurring_category,
+                frequency=recurring_frequency,
+                first_due_date=recurring_first_date,
+                importance=recurring_importance,
+                weekday=(
+                    weekday_options[recurring_weekday]
+                    if recurring_frequency == "매주"
+                    else None
+                ),
+                day_of_month=(
+                    int(recurring_day)
+                    if recurring_frequency == "매월"
+                    else None
+                )
+            )
+
+            st.session_state["flash_message"] = (
+                f"정기 업무 규칙이 등록되었습니다. (ID: {rule_id})"
+            )
+
+            st.rerun()
+
+        except (ValueError, TypeError, sqlite3.Error) as error:
+            st.error(
+                f"정기 업무 등록 중 오류가 발생했습니다: {error}"
+            )
+
+
+# ==================================================
+# 등록된 정기 업무 목록 및 상태 변경
+# ==================================================
+
+st.divider()
+st.subheader("📋 등록된 정기 업무")
+
+try:
+    recurring_rules = get_recurring_rules(DB_PATH)
+
+    if recurring_rules:
+
+        recurring_df = pd.DataFrame(recurring_rules)
+
+        display_columns = [
+            "id",
+            "title",
+            "category",
+            "importance",
+            "frequency",
+            "next_due_date",
+            "is_active"
+        ]
+
+        recurring_df = recurring_df[display_columns].copy()
+
+        recurring_df.columns = [
+            "번호",
+            "업무명",
+            "분류",
+            "중요도",
+            "반복 주기",
+            "다음 생성일",
+            "활성 상태"
+        ]
+
+        recurring_df["활성 상태"] = recurring_df["활성 상태"].map({
+            1: "활성",
+            0: "중지"
+        })
+
+        st.dataframe(
+            recurring_df,
+            width="stretch",
+            hide_index=True
+        )
+
+        # 상태 변경할 정기 업무 선택
+        st.markdown("#### 정기 업무 상태 관리")
+
+        rule_options = {
+            (
+                f"[{rule['id']}] {rule['title']} "
+                f"({'활성' if rule['is_active'] else '중지'})"
+            ): rule
+            for rule in recurring_rules
+        }
+
+        selected_rule_label = st.selectbox(
+            "상태를 변경할 정기 업무",
+            options=list(rule_options.keys()),
+            key="recurring_rule_status_selector"
+        )
+
+        selected_rule = rule_options[selected_rule_label]
+
+        # 현재 상태의 반대 상태로 변경
+        next_active = not bool(selected_rule["is_active"])
+
+        if next_active:
+            button_label = "▶️ 정기 업무 다시 활성화"
+        else:
+            button_label = "⏸️ 정기 업무 일시 중지"
+
+        if st.button(
+            button_label,
+            key="toggle_recurring_rule_status"
+        ):
+
+            try:
+                changed = update_recurring_rule_status(
+                    DB_PATH,
+                    selected_rule["id"],
+                    next_active
+                )
+
+                if changed:
+                    if next_active:
+                        message = (
+                            f"'{selected_rule['title']}' 정기 업무가 "
+                            "다시 활성화되었습니다."
+                        )
+                    else:
+                        message = (
+                            f"'{selected_rule['title']}' 정기 업무가 "
+                            "일시 중지되었습니다."
+                        )
+
+                    st.session_state["flash_message"] = message
+                    st.rerun()
+
+                else:
+                    st.warning(
+                        "상태를 변경할 정기 업무를 찾지 못했습니다."
+                    )
+
+            except (ValueError, sqlite3.Error) as error:
+                st.error(
+                    f"정기 업무 상태 변경에 실패했습니다: {error}"
+                )
+
+    else:
+        st.info("등록된 정기 업무가 없습니다.")
+
+except sqlite3.Error as error:
+    st.error(f"정기 업무 목록을 불러오지 못했습니다: {error}")
 
 
 # ==================================================
@@ -134,15 +382,11 @@ if flash_message:
 st.divider()
 st.subheader("➕ 새 업무 등록")
 
-
-# 업무 등록 입력값 초기화
 st.session_state.setdefault("new_title", "")
 st.session_state.setdefault("new_category", "취업")
 st.session_state.setdefault("new_importance", "보통")
 st.session_state.setdefault("new_due_date", "")
 
-
-# 자연어 업무 입력
 st.markdown("#### 🤖 자연어로 업무 등록하기")
 
 with st.form("natural_language_form"):
@@ -154,7 +398,6 @@ with st.form("natural_language_form"):
     parse_submitted = st.form_submit_button("문장 분석")
 
 
-# 자연어 문장 분석
 if parse_submitted:
     if not natural_task_text.strip():
         st.warning("분석할 업무 내용을 입력해 주세요.")
@@ -192,7 +435,6 @@ if parse_submitted:
             st.error(f"문장 분석 중 오류가 발생했습니다: {error}")
 
 
-# 분석 결과 확인 및 업무 등록
 with st.form("add_task_form"):
     new_title = st.text_input(
         "업무 이름",
@@ -220,7 +462,6 @@ with st.form("add_task_form"):
     add_submitted = st.form_submit_button("업무 등록")
 
 
-# 업무 등록 처리
 if add_submitted:
     title_value = new_title.strip()
     due_value = new_due_date.strip() or None
@@ -315,13 +556,11 @@ deadline_alerts = []
 if not df.empty:
     for _, row in df.iterrows():
 
-        # pandas 날짜를 문자열로 변환
         if pd.isna(row["due_date"]):
             due_value = None
         else:
             due_value = row["due_date"].date().isoformat()
 
-        # 마감 알림 분석
         alert = get_deadline_alert(
             due_value,
             row["status"],
@@ -341,7 +580,6 @@ if not df.empty:
                 "days_left": alert["days_left"]
             })
 
-            # Windows 바탕화면 알림 발송
             try:
                 send_desktop_notification_once(
                     db_path=DB_PATH,
@@ -358,13 +596,12 @@ if not df.empty:
                     f"Windows 알림 발송 실패: {error}"
                 )
 
-# 마감일이 빠른 순서로 정렬
+
 deadline_alerts.sort(
     key=lambda item: item["days_left"]
 )
 
 
-# 알림 표시
 if not deadline_alerts:
     st.success("현재 표시할 마감 알림이 없습니다.")
 
@@ -375,19 +612,16 @@ else:
 
     for item in deadline_alerts:
 
-        # 긴급 알림
         if item["level"] == "긴급":
             st.error(
                 f"🚨 {item['label']} | {item['title']}"
             )
 
-        # 높은 수준의 알림
         elif item["level"] == "높음":
             st.warning(
                 f"⚠️ {item['label']} | {item['title']}"
             )
 
-        # 일반 마감 예정 알림
         else:
             st.info(
                 f"📅 {item['label']} | {item['title']}"
@@ -482,13 +716,11 @@ if df.empty:
     st.info("등록된 업무가 없습니다.")
 
 else:
-    # 미완료 업무 중 마감일이 있는 업무만 추출
     deadline_df = df[
         (df["status"] == "미완료")
         & (df["due_date"].notna())
     ].copy()
 
-    # 마감일이 없는 미완료 업무 개수
     no_deadline_count = int(
         (
             (df["status"] == "미완료")
@@ -500,14 +732,12 @@ else:
         st.info("현재 마감일이 등록된 미완료 업무가 없습니다.")
 
     else:
-        # 오늘 기준 남은 일수 계산
         deadline_df["남은 일수"] = (
             deadline_df["due_date"]
             .dt.date
             .apply(lambda due: (due - today).days)
         )
 
-        # 남은 일수에 따른 상태 구분
         def get_deadline_label(days_left):
             if days_left < 0:
                 return f"기한 초과 {abs(days_left)}일"
@@ -527,7 +757,6 @@ else:
             else:
                 return f"예정 (D-{days_left})"
 
-        # 마감 상태와 표시용 데이터 생성
         deadline_df["마감 상태"] = (
             deadline_df["남은 일수"]
             .apply(get_deadline_label)
@@ -550,13 +779,11 @@ else:
             )
         )
 
-        # 마감일이 빠른 순서로 정렬
         deadline_df = deadline_df.sort_values(
             by=["due_date", "importance"],
             ascending=[True, True]
         )
 
-        # 화면에 표시할 열 선택
         deadline_display_df = deadline_df[
             [
                 "id",
@@ -617,7 +844,6 @@ else:
             filtered_df["category"] == selected_category
         ]
 
-    # 마감 상태 계산
     def get_deadline_status(row):
         if row["status"] == "완료":
             return "완료"
